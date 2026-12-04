@@ -1,0 +1,331 @@
+# Build brief (v3) — Innodata AI Hackathon 2026 · Track 1 "Coding Task Factory"
+
+You are my engineering partner for a hackathon entry. Read this whole brief, then follow "Start here".
+
+## Start here
+1. Read the official participant guide (public): https://docs.google.com/document/d/1dk_C057AJFQsL5UzmNZ1YoQB7AWSml7go0NUrX-UrCM/export?format=txt
+   It is summarised in §1; if they conflict, the guide wins.
+2. Read the Harbor docs index: https://docs.harborframework.com/llms.txt (append `.md` to any page URL to get Markdown).
+   At minimum read: tasks/overview, tasks/configuration, tasks/environment, tasks/solution, tasks/verifier, tasks/lint,
+   tutorials/create-a-task, agents/agent-auth-resolution, and the v0.25.0 section of the changelog. The docs track the latest
+   Harbor release; we must use 0.25.x, so confirm anything version-sensitive with `harbor --help` /
+   `harbor <command> --help` on the installed version.
+3. Ask me, in one message:
+   a. Model access. There are NO event credits (the organisers give those to finalists only). The default is my personal
+      Claude Code subscription; ask which free backends I can use too (OpenRouter / Groq / Gemini keys, or local Ollama
+      with my GPU/RAM), and set a usage cap.
+   b. Host OS. If Windows, we work inside WSL2 Ubuntu with Docker Desktop's WSL integration.
+   c. Confirm the repo is pallets/click.
+   d. Team name, team leader and members (for task.toml authors and the deck).
+4. Present a plan of one page or less and wait for my OK. Then work autonomously through the milestones in §8, stopping only
+   for decisions that need me.
+
+## Deadline
+Registration and submission close **6 Dec 2026, 23:59 IST (18:29 UTC)**. Feature freeze at 19:00 IST; submit by 22:00 IST.
+Reach a minimum viable submission early (M1), push it, then improve. Core validity always beats extra features.
+
+## 1. Non-negotiable rules (official guide) — treat these as acceptance criteria
+- Build an **automated factory**, not hand-crafted tasks. Judges re-run submissions in a standardised Docker environment,
+  and pipeline reliability counts for more than manual corrections. Log every manual fix (target: zero).
+- Repository: exactly one of pallets/click (Python · pytest · `pip install -e .` then `pytest`), colinhacks/zod
+  (TypeScript · vitest · pnpm), open-source-parsers/jsoncpp (C++ · CMake/ctest). **We use pallets/click.**
+- Base commit: a real, recent, stable commit (a release tag is ideal) where the repo builds and the full existing suite passes.
+  Record the full 40-character SHA in every task.toml as `base_commit`.
+- Task scope: new feature development or a change to existing behaviour. **No bug-fix tasks.** **Tasks cannot start from a
+  modified repository**: the environment is a pristine checkout of base_commit. **Generated features must not already exist
+  upstream**, including in later commits and releases.
+- Variation: **at least 5 distinct, substantively different tasks** from the one repo, differing in behaviour, rules or
+  interactions. Rewording or renaming is not variation.
+- Every task runs in the repo's own language, dependencies and test runner (Python + pytest). The pipeline itself may be in
+  any language; use Python.
+- Harbor **0.25.x** (`pip install "harbor==0.25.*"`), Docker running, git, model keys only in env vars.
+- A task package is one folder with five components:
+  - `instruction.md`: the complete requirement document, and the ONLY file the evaluated AI sees.
+  - `solution/`: the reference implementation as a code patch, applied by `solution/solve.sh`.
+  - `tests/`: new feature tests, the list of existing regression tests, test runner(s), and SWE-bench-style
+    `tests/fail_to_pass.json` and `tests/pass_to_pass.json`.
+  - `environment/`: a Dockerfile that builds the repo at the recorded commit.
+  - `task.toml`: metadata including repository details, base commit and licensing.
+- Validation matrix. These are the judges' exact commands, and every shipped task must pass both:
+  - `harbor run -p <task_dir> -a nop -k 1 -o <out_dir> --no-delete -y` → reward **0.0** (feature tests fail, regression tests pass)
+  - `harbor run -p <task_dir> -a oracle -k 1 -o <out_dir> --no-delete -y` → reward **1.0** (everything passes)
+- Reward rule, to implement exactly in `tests/test.sh`: if any pass_to_pass test fails, reward = 0.0; otherwise
+  reward = passing fail_to_pass tests / total fail_to_pass tests. A null reward means an environment crash and must never happen.
+- Out of scope: tasks that create or exploit vulnerabilities, malicious code, and tests that need network access or real
+  credentials. Standard security *features* are fine.
+- Declare every tool and model used, including Claude Code and every free model, with IDs and versions, in the technical
+  document.
+
+## 2. Harbor 0.25 facts and traps (checked against the docs on 5 Dec 2026 — re-verify)
+- Layout: `instruction.md`, `task.toml`, `environment/Dockerfile`, `solution/solve.sh`, `tests/test.sh`. Harbor copies
+  `solution/` to `/solution` and runs `solve.sh` from the task working directory. It uploads `tests/` to `/tests/`, and
+  `test.sh` must write the reward to `/logs/verifier/reward.txt`.
+- If `/logs/verifier/reward.json` exists, Harbor prefers it. Write **only reward.txt** and put per-test details in a
+  different file, e.g. `/logs/verifier/details.json`.
+- `test.sh` must ALWAYS write a reward. Don't let `set -e` abort before the write; use a trap, and treat collection errors or
+  missing results as failed tests. An ImportError on the not-yet-existing API must give 0.0, not null.
+- **Every fail_to_pass test must fail on the base commit**, or nop scores above 0.0. New tests that already pass on base go
+  into pass_to_pass or are dropped.
+- **Breaking change in v0.25.0:** `harbor task(s) init` now scaffolds a **separate verifier** by default. That is a fresh copy
+  of the environment in which the agent's filesystem changes are **not inherited** unless declared as `artifacts`.
+  For code-change tasks, pick one:
+  - **A (preferred, stronger against reward hacking):** separate verifier plus a top-level `artifacts = ["/app/src"]`
+    (declared before any `[section]`). Only the modified source is copied into a pristine verifier sandbox, so the regression
+    tests come from the untouched image and the agent cannot edit them. State in instruction.md that changes must stay
+    inside `src/`.
+  - **B (fallback):** `[verifier] environment_mode = "shared"`, install the test dependencies in the agent image, and add
+    `[metadata.harbor.lint] ignore = ["shared-verifier"]`, with the justification written in TECHNICAL.md.
+  Prototype A on the first task. If it isn't working within about an hour, switch to B and document why.
+- `task.toml`: unknown top-level keys fail `harbor lint` (`unknown-config-field`). Put `base_commit`, `repo_url`, `base_tag`,
+  `license` (Click is BSD-3-Clause; verify against its LICENSE file), task family / variation cell, readiness weight,
+  generator version, seed and model IDs under `[metadata]`, which is free-form. Set the top-level `source` field for
+  provenance. Use the `schema_version` the installed Harbor expects.
+- `harbor lint` must be clean. Relevant rules:
+  - `agent-image-test-leak`: never COPY tests/ or solution/ into the agent image.
+  - `unpinned-python-dependency`: exact versions only.
+  - `verifier-runtime-install` / `verifier-network-download`: install pytest and the rest at image build time, never during
+    verification.
+  - `unpinned-image` (optional rule): pin the base image by digest anyway.
+  - `root-agent`: consider `[agent] user = "agent"` if it doesn't break the workflow.
+- Network: the verifier needs none, so set it to `no-network` where supported, with all dependencies baked into the image.
+- Determinism: fix the environment in the Dockerfile (`LANG=C.UTF-8`, `PYTHONHASHSEED=0`, a fixed terminal width if click's
+  tests depend on it) and run pytest with `-p no:cacheprovider`. Run the baseline 3 times and exclude any flaky test from
+  pass_to_pass, recording each exclusion.
+- Useful extras (check they exist in 0.25.x): `harbor lint`; `harbor check <task>`, where an agent reviews the task against a
+  rubric; `harbor analyze`, which flags reward hacking and unclear specs in trials; `harbor view ./jobs`. Harbor's
+  pre-integrated `claude-code` agent accepts `CLAUDE_CODE_OAUTH_TOKEN`, so my subscription can drive real solve attempts.
+
+## 3. Core pipeline
+Python ≥3.11 · uv · Typer CLI · Pydantic models for every config and LLM output · git, docker and harbor called via subprocess.
+
+1. **Bootstrap.** Clone click, choose the newest stable release tag as the base, record its SHA and build the base image.
+   Run the full suite 3 times in Docker (with coverage) to get the baseline-passing set, counts, timings and per-module
+   coverage.
+2. **Readiness assessment.** Score each subsystem, then weight ideation by those scores (see §5).
+3. **Repo map.** AST index of `src/click` (public API, modules, classes, functions, signatures, docstrings), a test→module
+   mapping and CHANGES.rst, condensed into a compact summary for prompts.
+4. **Ideation with variation control.**
+   - Variation grid. Subsystem: parameter types; option/argument parsing; commands, groups and context; help formatting;
+     prompts/termui; testing utilities (CliRunner); shell completion; env-var/default resolution. Change kind: new capability;
+     opt-in change to existing behaviour; new rule or constraint; new interaction between existing components.
+   - Seeded sampling of about 12 candidates, with subsystems weighted by readiness and the config's focus areas. Each
+     candidate gives a user story, behaviour delta, rules, interactions, public API surface, why it's realistic, and
+     difficulty.
+   - Example of real variation: a new parameter type vs a cross-option constraint vs a change in how groups pass context to
+     subcommands. "Add option X" and "add option Y" are NOT variation.
+   - Realism must come from genuine needs of CLI developers. Don't add industry or business narrative to click tasks: it
+     isn't realistic for a CLI library and doesn't count as variation.
+5. **Automated filters.**
+   a. Not a bug fix (classifier with a stated rationale).
+   b. Not already present at base (repo map and grep check).
+   c. Not upstream: compare against click `main` HEAD, CHANGES.rst and release notes after the base (LLM judge plus keyword
+      search; cache the upstream snapshot).
+   d. Within the security, network and credential scope.
+   e. Distinctness: pairwise similarity over behaviour delta, API surface and touched modules, plus an LLM judge asking "is this
+      the same task reworded?". Greedily select at least 5 (aim for 6–8 to keep spares), maximising grid coverage.
+
+   Log every rejection with its reason. The optional human review (§4.4) happens here.
+6. **Instruction writer** → `instruction.md`: context, required behaviour, exact public API (names, signatures, defaults, error
+   types and messages), worked examples, a backward-compatibility requirement, constraints (changes confined to `src/`) and
+   what's out of scope. No hints about the tests or the solution's internals.
+7. **Reference implementation** (see §4.2). Extract the `git diff` of source files only into `solution/solution.patch`.
+   `solve.sh` runs `git apply --check`, then `git apply`, and fails loudly.
+8. **Test writer.**
+   - Hidden pytest feature tests are derived from the instruction's acceptance criteria and written in a separate context
+     from the implementation step, so they don't overfit to it.
+   - Classify automatically: fail_to_pass = fails on base AND passes with the patch; pass_to_pass = baseline-passing existing
+     tests that still pass with the patch.
+   - If the patch breaks an existing test, reject the task, because we require backward compatibility.
+   - `test.sh` copies the feature tests into the repo's tests directory at verify time so click's conftest fixtures apply, and
+     uses a machine-readable report (junitxml or a pinned pytest-json-report).
+9. **Packaging.** One Harbor folder per task with a deterministic id `click-<slug>-<sha7>` and task.toml metadata as in §2.
+10. **Validation gates.** All automated, with results stored per task:
+    - **G0:** `harbor lint` clean.
+    - **G1:** nop → 0.0 (judges' exact command).
+    - **G2:** oracle → 1.0 (judges' exact command).
+    - **G3:** repeat G1 and G2 3 times; rewards must be identical (flake check).
+    - **G4, mutation testing.**
+      - Generate AST mutants of the patch's added or changed lines: swap a comparison or boolean operator, shift a boundary
+        by ±1, negate a condition, delete a statement, return None or a default, change a constant or string.
+      - Each mutant, applied instead of the reference patch, must score below 1.0 (killed).
+      - Fast path: run mutants in the base image with the same test.sh logic, and confirm a sample through Harbor's oracle
+        using a temporary copy of the task.
+      - Target a mutation score of 0.8 or more (configurable). Below that, feed the surviving mutants to the test writer (at
+        most 2 rounds).
+      - Keep mutants out of the shipped task folders.
+    - **G5, instruction–test alignment.** Every acceptance criterion is covered by at least one test. Tests only use API
+      named in instruction.md or click's existing public API. An LLM judge flags any test that checks unspecified behaviour
+      (an unfair test), which is then fixed or dropped.
+    - **G6, real solve attempt (optional).** Run Harbor's `claude-code` agent on each task via `harbor run`, report the solve
+      rate as evidence of difficulty and realism, and run `harbor analyze` on those trials. Only do this if the usage limits
+      allow.
+    - **Repair loop.** When G1 or G2 fails, feed the logs back to the generating step at most twice; otherwise discard the
+      task and record why. Discards are evidence, so show them.
+11. **Repeatability.**
+    - Content-addressed LLM cache keyed by prompt hash, and stored agent transcripts.
+    - `factory run --config configs/click.yaml` regenerates; `--replay` rebuilds byte-identical packages from the cache.
+    - `factory validate tasks/` re-runs the matrix from a clean clone and must reproduce identical rewards.
+    - A second seed must give valid but different tasks with a similar yield.
+12. **Evidence report** (report.md and report.html):
+    - Funnel: candidates → each filter → built → each gate → shipped.
+    - Per-task table: nop and oracle rewards, number of F2P and P2P tests, mutation score, runtime, tokens/usage, model per
+      stage, manual fixes.
+    - Readiness table (§5), the variation matrix (grid cells, touched modules, API surfaces) and a similarity heatmap.
+    - Repeatability results, yield per model/backend, and failure cases with log excerpts.
+    - Raw Harbor job outputs kept in `evidence/`.
+
+## 4. Flexibility (make the factory reusable by other people)
+### 4.1 Model backends and per-stage routing (free models supported)
+- One adapter in `factory/llm.py`: `complete(messages, schema, tier) -> validated object`, with usage accounting, caching,
+  backoff on rate limits, and an ordered fallback chain.
+- Backends:
+  1. `claude_code` (default): headless `claude -p --output-format json` under my subscription, with tools disabled for
+     pure-text stages.
+  2. `openai_compatible`: base_url + api_key_env + model. One backend covers the free and cheap options: OpenRouter free
+     models (`:free` suffix), Groq, Google Gemini's OpenAI-compatible endpoint, local Ollama (`http://localhost:11434/v1`)
+     and LM Studio (`http://localhost:1234/v1`). Verify current endpoints, model names and rate limits before relying on them.
+  3. `anthropic_api`: optional, used only if I add a key.
+- Tiers: `fast` for ideation, filters, judges, instruction drafting and the readiness narrative; `strong` for the reference
+  implementation, test writing and repair. The config maps each tier to a backend and model, plus fallbacks.
+- Free models vary in JSON reliability. Always validate with Pydantic; on failure, retry with the validation error appended,
+  and fall back to extracting JSON from fenced blocks.
+- Profiles: `profiles/claude.yaml` (default), `profiles/free.yaml` (free cloud tiers only) and `profiles/local.yaml` (Ollama).
+  The README states which profiles were tested end to end.
+- Weaker models lower the yield (more rejected candidates), not correctness, because every shipped task passes the gates.
+  Record yield per model. If time allows, also run the factory with `free.yaml` and report the comparison.
+- Never send secrets to any provider. Free tiers may log prompts; that's acceptable only because click is public code.
+
+### 4.2 The implementation step works with any backend
+- Generic edit loop: the model returns edits (a unified diff, or file replacements as JSON), which are applied in a scratch
+  container; tests run there and failures are fed back, up to N iterations. This works with every backend.
+- Optional agentic mode: run Claude Code inside the scratch container, passing `CLAUDE_CODE_OAUTH_TOKEN` from
+  `claude setup-token`, and extract the git diff.
+- Generated code never runs on the host.
+
+### 4.3 Config file and `factory init` wizard
+- All behaviour comes from `configs/<name>.yaml`: repo and base tag, number of tasks, difficulty mix, focus areas
+  (subsystems), change kinds, model profile and tiers, mutation threshold, repair limits, seed, usage cap.
+- `factory init` asks for these interactively, with defaults and validation. It shows the readiness table (§5) to help choose
+  focus areas, then writes the config.
+- Every question also has a CLI flag, so runs stay fully non-interactive and reproducible:
+  `factory run --config configs/click.yaml`.
+- Validate the config with Pydantic, print the effective config at the start of every run, and store it in `evidence/`.
+
+### 4.4 Optional human review (`--interactive`, off by default)
+After filtering, show the candidate table and let the user approve, reject or edit a user story before the build. Log every
+manual touch in the evidence. Judges prefer automation, so the default run is hands-off.
+
+### 4.5 Repo adapter interface
+- A `RepoAdapter` protocol covering: clone/checkout, Dockerfile template, build and test commands, test discovery, test-ID
+  format, report parser, source dir (the artifact path), feature-test placement and mutation operators.
+- Implement `ClickAdapter` fully.
+- Add documented stubs for zod (vitest) and jsoncpp (ctest) that raise NotImplementedError with a clear message. That shows
+  the factory can be extended, without claiming it already is. A working zod adapter is a stretch goal only.
+
+## 5. Codebase readiness assessment (a technical-architecture maturity view of the repo)
+Before ideation, score each subsystem on how well it can support good tasks:
+- Tests: coverage (from the baseline run in Docker), number of mapped tests, share of test runtime, flaky tests.
+- API: public surface and stability (exported names, docstrings, deprecations).
+- Extension points: subclassable classes, callbacks, hooks, registries.
+- Coupling: import fan-in and fan-out.
+- Change activity: git churn over the last 12 months.
+
+Output `evidence/readiness.json` and a report section containing the scored table, a short LLM narrative per subsystem and
+the resulting ideation weights. Record each task's readiness weight in its metadata. The assessment is reusable on any repo
+through the adapter.
+
+## 6. Repo layout (the submission repo)
+```
+README.md        setup in ≤5 commands, init, generate, validate, results summary, tested profiles
+TECHNICAL.md     design decisions, assumptions, reused components, ALL tools + models declared, variation strategy,
+                 readiness method, limitations, roadmap
+pyproject.toml / uv.lock
+Makefile         setup · init · generate · validate · report · demo
+configs/click.yaml
+profiles/        claude.yaml · free.yaml · local.yaml
+factory/         cli, config, adapters/ (click, zod_stub, jsoncpp_stub), bootstrap, readiness, repomap, ideate, filters,
+                 review, instruct, implement, testgen, package, validate, mutate, report, llm, cache
+tasks/<task_id>/ the Harbor task packages (≥5): the sample outputs, each tied to base_commit
+evidence/        harbor job outputs, logs, readiness.json, mutation results, funnel.json, effective configs, report.html
+scripts/validate_all.sh   runs the judges' exact nop/oracle commands on every task and asserts 0.0 / 1.0
+tests/           unit tests for the factory (reward calc, F2P/P2P split, patch extraction, mutator, cache, config, llm fallback)
+docs/demo-script.md · docs/deck-content.md
+```
+Optional: a containerised runner (mounting `/var/run/docker.sock`) so judges can run `make validate` without setting up Python locally.
+
+## 7. Submission deliverables (official)
+1. Runnable source code with complete setup and run instructions.
+2. Sample outputs: inspectable task packages tied to their starting commit.
+3. Validation evidence: test logs, execution metrics, failure cases and documented manual fixes, plus mutation testing
+   (strongly recommended).
+4. Technical explanation: design decisions, assumptions, reused components, model choices and the variation strategy.
+5. Walkthrough demo video of the pipeline running end to end. Write `docs/demo-script.md` for a 3–5 minute video with a shot
+   list: `factory init` → readiness table → generation log → one task package → nop 0.0 / oracle 1.0 run live → mutation
+   results → report.
+
+Plus the official submission PPT, completed through the Participant Dashboard. It's required. The template is
+https://docs.google.com/presentation/d/1fXZJ86GvJ-UnR4C7CkeWoTnzNqC7-gznV7efty8Su50/ (try `/export/pptx` to download it).
+Its slides:
+- Team name / problem statement / team leader
+- Brief about the idea
+- Opportunity: how it differs from other ideas, how it solves the problem, its USP
+- List of features
+- Process-flow or use-case diagram
+- Wireframes/mock-ups (optional): the CLI wizard and the report
+- Architecture diagram
+- Technologies used
+- Estimated implementation cost (optional)
+- Deliverables per the hackathon requirements
+
+Draft all the slide text, plus mermaid diagrams, in `docs/deck-content.md`; I'll paste it into the template.
+- **Cost slide:** the template's placeholder text mentions organiser-provided subscriptions and event credits. We have
+  neither, so state our real setup: a personal Claude Code subscription, free/local model options, local Docker and
+  open-source tooling, plus the measured usage per validated task from our logs.
+- **Extra slide, "Roadmap: Enterprise mode"** (vision only; NOT built):
+  - The intake asks for the industry and an end-to-end business process (e.g. lead-to-cash: lead → quote → order →
+    fulfilment → invoice → cash application).
+  - A business-process and architecture maturity assessment decides where to generate tasks, extending today's codebase
+    readiness assessment.
+  - The factory runs on private enterprise codebases to produce domain-tagged evaluation sets for AI coding agents.
+  - Continuous regeneration as code evolves keeps the sets fresh and resistant to contamination.
+  - Keep every example generic.
+
+Judging per the guide: Implementation & Repeatability · Validity & Validation Evidence (strict adherence to the matrix,
+test-suite integrity) · Task Quality & Novelty (realistic features, clear requirements, meaningful variation).
+Weights from the event page: Working Implementation 25% · Accuracy & Validation 25% · Meaningful Variation 20% ·
+Originality & Engineering 15% · Practical Impact & Clarity 15%.
+
+## 8. Milestones — commit and push after each; keep PROGRESS.md current
+- **M0 (≤2 h)** Environment: Docker, `pip install "harbor==0.25.*"`, read the docs, run one Harbor example task with
+  `-a oracle`. Clone click, pick the base tag, and get the baseline suite green in Docker. Build the skeleton: the config
+  loader and `llm.py` with the `claude_code` and `openai_compatible` backends.
+- **M1 (≤4 h)** Task template, robust test.sh reward logic and solve.sh. ONE pipeline-generated task passes nop 0.0 and oracle
+  1.0 with the judges' exact commands, with lint clean. This is the minimum viable submission; push it.
+- **M2 (≤5 h)** The full core pipeline (§3 stages 3–10, G0–G3) produces at least 5 validated, distinct tasks from 8 or more
+  candidates.
+- **M3 (≤3 h)** G4 mutation testing, G5 alignment, and the repair loop.
+- **M4 (≤2 h)** Repeatability (clean re-run, replay, second seed), plus the `factory init` wizard, profiles and
+  `--interactive` review.
+- **M5 (≤2 h)** Readiness assessment (§5) wired into ideation weights and the report.
+- **M6 (≤3 h)** Evidence report, README, TECHNICAL.md, validate_all.sh, the factory's unit tests, and the adapter stubs.
+- **M7 (≤2 h)** Demo script and deck content (including the roadmap slide), then a final clean-clone run of
+  `make setup && make validate`.
+- **M8 (optional)** G6 real-agent solve rate, `harbor analyze` / `harbor check`, a yield comparison using the free profile,
+  and a working zod adapter.
+
+If we fall behind, cut in this order:
+1. M8.
+2. The readiness assessment: drop it to the roadmap and describe it in TECHNICAL.md.
+3. The `--interactive` review.
+4. G5: shrink it to an automated acceptance-criteria coverage check.
+5. Mutation operators: reduce to 3.
+6. The second-seed run.
+
+Never cut: at least 5 tasks passing nop 0.0 / oracle 1.0, lint clean, README, TECHNICAL.md, evidence, the demo video and the
+deck.
+
+## 9. Working rules
+- Never commit secrets: `.env` goes in `.gitignore`, and keys are read from env vars only.
+- Track usage per stage and respect the usage cap. Make every stage resumable, so a rate-limit pause never loses work.
+- Never execute generated code on the host, only in containers.
+- Prefer boring, reliable engineering to clever features; the judges will re-run it.
